@@ -78,7 +78,8 @@ CREATE TABLE unit_health_update(
   unixtimems BIGINT(20) UNSIGNED NOT NULL,
   current_health INT(10) UNSIGNED NOT NULL,
   PRIMARY KEY (unit_type, guid, unixtimems),
-  FOREIGN KEY(unit_type, guid) REFERENCES unit(unit_type, guid)
+  FOREIGN KEY(unit_type, guid) REFERENCES unit(unit_type, guid),
+  INDEX ix_unit_health_update_unixtimems(unixtimems)
 );
 INSERT unit_type VALUES(1, 'Creature'), (2, 'Player');
 INSERT unit SELECT * FROM (
@@ -617,13 +618,12 @@ CREATE TABLE event_unit_health_time(
 );
 CREATE TABLE event_unit_position(
   event_unixtimems BIGINT(20) UNSIGNED NOT NULL REFERENCES event(unixtimems),
-  source VARCHAR(8) NOT NULL,
   unit_type TINYINT UNSIGNED NOT NULL,
   guid INT(10) UNSIGNED NOT NULL,
   position_x FLOAT NOT NULL,
   position_y FLOAT NOT NULL,
   position_z FLOAT NOT NULL,
-  PRIMARY KEY(event_unixtimems, source, unit_type, guid),
+  PRIMARY KEY(event_unixtimems, unit_type, guid),
   FOREIGN KEY(unit_type, guid) REFERENCES unit(unit_type, guid)
 );
 CREATE TABLE event_unit_last_point(
@@ -802,6 +802,54 @@ FROM event_unit_enemy_distance
 GROUP BY event_unixtimems, unit_type, guid
 ORDER BY event_unixtimems, unit_type, guid;
 
+-- Unit distance to unit on event.
+SELECT
+  event_unit_position.event_unixtimems,
+  event_unit_position.unit_type,
+  event_unit_position.guid,
+  target_last_point_time.unit_type target_unit_type,
+  target_last_point_time.guid target_guid,
+  SQRT(
+    POW(event_unit_position.position_x - (
+      target_last_point.position_x + CASE WHEN target_next_point.unixtimems IS NULL THEN 0 ELSE
+        (target_next_point.position_x - target_last_point.position_x) * (
+          (event_unit_position.event_unixtimems - target_last_point.unixtimems)
+          / (target_next_point.unixtimems - target_last_point.unixtimems)
+        )
+      END
+    ), 2)
+    + POW(event_unit_position.position_y - (
+      target_last_point.position_y + CASE WHEN target_next_point.unixtimems IS NULL THEN 0 ELSE
+        (target_next_point.position_y - target_last_point.position_y) * (
+          (event_unit_position.event_unixtimems - target_last_point.unixtimems)
+          / (target_next_point.unixtimems - target_last_point.unixtimems)
+        )
+      END
+    ), 2)
+  ) distance
+FROM event_unit_position
+JOIN event_unit_last_point target_last_point_time
+  ON event_unit_position.event_unixtimems = target_last_point_time.event_unixtimems
+JOIN unit_point target_last_point
+  ON target_last_point_time.unit_type = target_last_point.unit_type
+  AND target_last_point_time.guid = target_last_point.guid
+  AND target_last_point_time.movement_unixtimems = target_last_point.parent_unixtimems
+  AND target_last_point_time.point_unixtimems = target_last_point.unixtimems
+JOIN event_unit_health_time target_health_time
+  ON event_unit_position.event_unixtimems = target_health_time.event_unixtimems
+  AND target_last_point_time.unit_type = target_health_time.unit_type
+  AND target_last_point_time.guid = target_health_time.guid
+JOIN unit_health_update target_health
+  ON target_last_point_time.unit_type = target_health.unit_type
+  AND target_last_point_time.guid = target_health.guid
+  AND target_health_time.update_unixtimems = target_health.unixtimems
+LEFT JOIN unit_point target_next_point
+  ON target_last_point_time.unit_type = target_next_point.unit_type
+  AND target_last_point_time.guid = target_next_point.guid
+  AND target_last_point.parent_unixtimems = target_next_point.parent_unixtimems
+  AND (target_last_point.spline_point + 1) = target_next_point.spline_point
+WHERE target_health.current_health > 1;
+
 -- Closest enemy to creature on spell cast.
 SET @encounter_creature_id = 12420;
 SET @target_spell_id = 22271;
@@ -815,7 +863,6 @@ WHERE
 ALTER TABLE spell_cast_go ADD CONSTRAINT fk_spell_cast_go_unixtimems FOREIGN KEY(unixtimems) REFERENCES event(unixtimems);
 INSERT event_unit_position
   spell_cast_go.unixtimems event_unixtimems,
-  'spell' source,
   1 unit_type,
   caster.guid,
   spell_cast_go_position.position_x,
@@ -826,6 +873,62 @@ JOIN spell_cast_go ON caster.guid = spell_cast_go.caster_unit_guid
 JOIN spell_cast_go_position ON spell_cast_go.src_position_id = spell_cast_go_position.id
 WHERE spell_cast_go.caster_id = @encounter_creature_id AND spell_cast_go.spell_id = @target_spell_id;
 SELECT * FROM event_unit_closest_enemy_distance;
+
+-- Creature target before, on, and after spell cast.
+SELECT
+  spell_cast_start.unixtimems,
+  spell_cast_start.caster_guid,
+  spell_cast_start.target_guid spell_target,
+  creature_guid_values_update.object_guid existing_target,
+  creature_guid_values_update.object_type existing_target_type,
+  target_time.update_unixtimems existing_target_unixtimems,
+  next_target.object_guid next_target,
+  next_target_time.update_unixtimems next_target_time
+FROM spell_cast_start
+JOIN (
+  SELECT
+    spell_cast_start.unixtimems spell_unixtimems,
+    spell_cast_start.caster_guid,
+    creature_guid_values_update.field_name,
+    MAX(creature_guid_values_update.unixtimems) update_unixtimems
+  FROM spell_cast_start
+  JOIN creature_guid_values_update
+    ON spell_cast_start.caster_guid = creature_guid_values_update.guid
+    AND spell_cast_start.unixtimems > creature_guid_values_update.unixtimems
+  WHERE spell_cast_start.caster_type = 'Creature'
+  GROUP BY spell_cast_start.unixtimems, spell_cast_start.caster_guid, creature_guid_values_update.field_name
+) target_time
+  ON spell_cast_start.caster_guid = target_time.caster_guid
+  AND spell_cast_start.unixtimems = target_time.spell_unixtimems
+JOIN creature_guid_values_update
+  ON spell_cast_start.caster_guid = creature_guid_values_update.guid
+  AND target_time.field_name = creature_guid_values_update.field_name
+  AND target_time.update_unixtimems = creature_guid_values_update.unixtimems
+JOIN (
+  SELECT
+    spell_cast_start.unixtimems spell_unixtimems,
+    spell_cast_start.caster_guid,
+    creature_guid_values_update.field_name,
+    MIN(creature_guid_values_update.unixtimems) update_unixtimems
+  FROM spell_cast_start
+  JOIN creature_guid_values_update
+    ON spell_cast_start.caster_guid = creature_guid_values_update.guid
+    AND spell_cast_start.unixtimems < creature_guid_values_update.unixtimems
+  WHERE creature_guid_values_update.unixtimems > spell_cast_start.unixtimems + 16 -- allow for small delay in target update
+    AND spell_cast_start.caster_type = 'Creature'
+  GROUP BY spell_cast_start.unixtimems, spell_cast_start.caster_guid, creature_guid_values_update.field_name
+) next_target_time
+  ON spell_cast_start.caster_guid = next_target_time.caster_guid
+  AND spell_cast_start.unixtimems = next_target_time.spell_unixtimems
+JOIN creature_guid_values_update next_target
+  ON spell_cast_start.caster_guid = next_target.guid
+  AND next_target_time.field_name = next_target.field_name
+  AND next_target_time.update_unixtimems = next_target.unixtimems
+WHERE next_target_time.field_name = 'Target'
+  AND spell_cast_start.caster_id = 12435
+  AND spell_cast_start.spell_id = 19632
+  AND target_time.field_name = 'Target'
+ORDER BY unixtimems;
 
 -- Distinct creatures entering combat before boss death
 SELECT DISTINCT creature.id
@@ -851,15 +954,15 @@ SELECT
   spell_initial_cast.unixtimems spell_initial_cast,
   creature_combat_start.unixtimems creature_combat_start
 FROM creature
-  JOIN (
-    SELECT MIN(unixtimems) unixtimems, guid FROM creature_guid_values_update WHERE field_name = 'Target' GROUP BY guid
-  ) creature_combat_start ON creature.guid = creature_combat_start.guid
-  LEFT JOIN (
-    SELECT MIN(unixtimems) unixtimems, caster_guid, spell_id FROM spell_cast_start GROUP BY caster_guid, spell_id
-  ) spell_initial_cast ON creature.guid = spell_initial_cast.caster_guid AND spell_initial_cast.spell_id = 13747
-  LEFT JOIN (
-    SELECT MAX(unixtimems) unixtimems, guid FROM creature_values_update WHERE current_health = 0 GROUP BY guid
-  ) creature_death ON creature.guid = creature_death.guid
+JOIN (
+  SELECT MIN(unixtimems) unixtimems, guid FROM creature_guid_values_update WHERE field_name = 'Target' GROUP BY guid
+) creature_combat_start ON creature.guid = creature_combat_start.guid
+LEFT JOIN (
+  SELECT MIN(unixtimems) unixtimems, caster_guid FROM spell_cast_start WHERE spell_id = 17393 GROUP BY caster_guid
+) spell_initial_cast ON creature.guid = spell_initial_cast.caster_guid
+LEFT JOIN (
+  SELECT MAX(unixtimems) unixtimems, guid FROM creature_values_update WHERE current_health = 0 GROUP BY guid
+) creature_death ON creature.guid = creature_death.guid
 WHERE
   creature.id = 12557
 ORDER BY creature.guid;
@@ -873,20 +976,20 @@ SELECT
   current_cast.unixtimems current_cast,
   previous_cast.unixtimems previous_cast
 FROM creature
-  JOIN spell_cast_start current_cast
-    ON creature.guid = current_cast.caster_guid
-  LEFT JOIN spell_cast_start previous_cast
-    ON current_cast.caster_guid = previous_cast.caster_guid
-    AND current_cast.spell_id = previous_cast.spell_id
-    AND current_cast.unixtimems > previous_cast.unixtimems
-  LEFT JOIN spell_cast_start between_cast
-    ON current_cast.caster_guid = between_cast.caster_guid
-    AND current_cast.spell_id = between_cast.spell_id
-    AND current_cast.unixtimems > between_cast.unixtimems
-    AND previous_cast.unixtimems < between_cast.unixtimems
-  LEFT JOIN (
-    SELECT MAX(unixtimems) unixtimems, guid FROM creature_values_update WHERE current_health = 0 GROUP BY guid
-  ) creature_death ON creature.guid = creature_death.guid 
+JOIN spell_cast_start current_cast
+  ON creature.guid = current_cast.caster_guid
+LEFT JOIN spell_cast_start previous_cast
+  ON current_cast.caster_guid = previous_cast.caster_guid
+  AND current_cast.spell_id = previous_cast.spell_id
+  AND current_cast.unixtimems > previous_cast.unixtimems
+LEFT JOIN spell_cast_start between_cast
+  ON current_cast.caster_guid = between_cast.caster_guid
+  AND current_cast.spell_id = between_cast.spell_id
+  AND current_cast.unixtimems > between_cast.unixtimems
+  AND previous_cast.unixtimems < between_cast.unixtimems
+LEFT JOIN (
+  SELECT MAX(unixtimems) unixtimems, guid FROM creature_values_update WHERE current_health = 0 GROUP BY guid
+) creature_death ON creature.guid = creature_death.guid 
 WHERE
   between_cast.unixtimems IS NULL
   AND creature.id = 12557
@@ -1005,7 +1108,6 @@ INSERT event SELECT * FROM (
 INSERT event_unit_position
 SELECT
   event_unit_last_point.event_unixtimems,
-  'whatever' source,
   1 unit_type,
   creature.guid,
   last_point.position_x + CASE WHEN next_point.unixtimems IS NULL THEN 0 ELSE
@@ -1263,7 +1365,11 @@ SELECT
   end_event_time.end_unixtimems,
   end_event_time.end_unixtimems - start_event.unixtimems duration,
   start_event.full AND end_event.full full
-FROM proximity_interval_start_event start_event
+FROM (
+  SELECT unit_type, guid, unixtimems, MAX(CAST(full AS INT)) full
+  FROM proximity_interval_start_event
+  GROUP BY unit_type, guid, unixtimems
+) start_event
 JOIN (
   SELECT
     proximity_interval_start_event.unit_type,
@@ -1297,7 +1403,7 @@ LEFT JOIN (
   JOIN proximity_interval_end_event
     ON proximity_interval_start_event.unit_type = proximity_interval_end_event.unit_type
     AND proximity_interval_start_event.guid = proximity_interval_end_event.guid
-  WHERE proximity_interval_end_event.unixtimems < proximity_interval_start_event.unixtimems
+  WHERE proximity_interval_end_event.unixtimems <= proximity_interval_start_event.unixtimems
   GROUP BY
     proximity_interval_start_event.unit_type,
     proximity_interval_start_event.guid,
@@ -1313,3 +1419,12 @@ LEFT JOIN proximity_interval_start_event previous_start_event
   AND (previous_end_event.unit_type IS NULL OR previous_start_event.unixtimems >= previous_end_event.end_unixtimems)
 WHERE previous_start_event.unit_type IS NULL
 ORDER BY duration, start_unixtimems, start_event.guid;
+
+-- Find ID gap
+SET @target_gap = 11;
+SELECT last_used.guid last_used, next_used.guid next_used
+FROM creature last_used
+LEFT JOIN creature next_used ON (last_used.guid + @target_gap + 1) = next_used.guid
+LEFT JOIN creature middle ON last_used.guid < middle.guid AND middle.guid < COALESCE(next_used.guid, last_used.guid + @target_gap + 1)
+WHERE middle.guid IS NULL
+LIMIT 1
