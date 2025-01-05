@@ -701,7 +701,7 @@ void ReplayMgr::LoadUnitClientSideMovement(char const* tableName, uint32 typeId)
         float z = fields[8].GetFloat();
         float o = fields[9].GetFloat();
 
-        std::shared_ptr<SniffedEvent_ClientSideMovement> newEvent = std::make_shared<SniffedEvent_ClientSideMovement>(sourceGuid, opcodeName, moveTime, moveFlags, mapId, x, y, z, o);
+        std::shared_ptr<SniffedEvent_ClientSideMovement> newEvent = std::make_shared<SniffedEvent_ClientSideMovement>(sourceGuid, opcodeName, moveTime, moveFlags, mapId, x, y, z, o, unixtimems);
         m_eventsMapBackup.insert(std::make_pair(unixtimems, newEvent));
 
     } while (result->NextRow());
@@ -2264,6 +2264,45 @@ void SniffedEvent_SpellCastGo::Execute() const
         targets.setDestination(m_destinationPosition.x, m_destinationPosition.y, m_destinationPosition.z);
 
     sWorld.SendSpellCastGo(m_spellId, m_castFlags, m_casterGuid, m_casterUnitGuid, targets, m_hitTargets, m_missTargets, m_ammoDisplayId, m_ammoInventoryType);
+
+    if (m_spellId == 22271)
+    {
+        float minimumDistance = 1000;
+        Unit* caster = pSource->ToUnit();
+
+        auto const& creaturesMap = sWorld.GetCreaturesMap();
+        for (auto const& itr : creaturesMap)
+        {
+            Unit const& creature = itr.second;
+            if (creature.GetLastPositionUpdate() == 0 || creature.GetMapId() != pSource->GetMapId() || creature.GetHealth() < 2 || !creature.IsVisible())
+                continue;
+
+            float distance = creature.GetDistance3D(m_sourcePosition.x, m_sourcePosition.y, m_sourcePosition.z);
+            if (
+                distance < minimumDistance &&
+                sGameDataMgr
+                    .GetFactionTemplateEntry(creature.GetFactionTemplate())
+                    ->IsHostileTo(*(sGameDataMgr.GetFactionTemplateEntry(caster->GetFactionTemplate())))
+            ) minimumDistance = distance;
+        }
+        auto const& playersMap = sWorld.GetPlayersMap();
+        for (auto const& itr : playersMap)
+        {
+            Unit const& player = itr.second;
+            if (player.GetLastPositionUpdate() == 0 || player.GetMapId() != pSource->GetMapId() || player.GetHealth() < 2 || !player.IsVisible())
+                continue;
+
+            float distance = player.GetDistance3D(m_sourcePosition.x, m_sourcePosition.y, m_sourcePosition.z);
+            if (
+                distance < minimumDistance &&
+                sGameDataMgr
+                    .GetFactionTemplateEntry(player.GetFactionTemplate())
+                    ->IsHostileTo(*(sGameDataMgr.GetFactionTemplateEntry(caster->GetFactionTemplate())))
+            ) minimumDistance = distance;
+        }
+
+        printf("Spell 22271 closest target: %f\n", minimumDistance);
+    }
 }
 
 void ReplayMgr::LoadSpellChannelStart()

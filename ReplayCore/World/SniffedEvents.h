@@ -461,8 +461,8 @@ struct SniffedEvent_UnitEmote : SniffedEventCRTP<SniffedEvent_UnitEmote>
 
 struct SniffedEvent_ClientSideMovement : SniffedEventCRTP<SniffedEvent_ClientSideMovement>
 {
-    SniffedEvent_ClientSideMovement(ObjectGuid moverGuid, std::string opcodeName, uint32 moveTime, uint32 moveFlags, uint16 mapId, float x, float y, float z, float o) :
-        m_moverGuid(moverGuid), m_opcodeName(opcodeName), m_moveTime(moveTime), m_moveFlags(moveFlags), m_location(mapId, x, y, z, o) {};
+    SniffedEvent_ClientSideMovement(ObjectGuid moverGuid, std::string opcodeName, uint32 moveTime, uint32 moveFlags, uint16 mapId, float x, float y, float z, float o, uint64 unixtimems) :
+        m_moverGuid(moverGuid), m_opcodeName(opcodeName), m_moveTime(moveTime), m_moveFlags(moveFlags), m_location(mapId, x, y, z, o), m_unixtimems(unixtimems) {};
 
     ObjectGuid m_moverGuid;
     uint32 m_opcode = 0;
@@ -470,6 +470,7 @@ struct SniffedEvent_ClientSideMovement : SniffedEventCRTP<SniffedEvent_ClientSid
     uint32 m_moveTime = 0;
     uint32 m_moveFlags = 0;
     WorldLocation m_location;
+    uint64 m_unixtimems;
     void Execute() const final;
     SniffedEventType GetType() const final
     {
