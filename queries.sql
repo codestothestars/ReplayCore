@@ -63,15 +63,6 @@ CREATE TABLE unit_point(
   PRIMARY KEY(unit_type, guid, parent_unixtimems, unixtimems),
   FOREIGN KEY(unit_type, guid, parent_unixtimems) REFERENCES unit_movement(unit_type, guid, unixtimems)
 );
-CREATE TABLE unit_position(
-  unit_type TINYINT UNSIGNED NOT NULL,
-  guid INT(10) UNSIGNED NOT NULL,
-  unixtimems BIGINT(20) UNSIGNED NOT NULL,
-  position_x FLOAT NOT NULL,
-  position_y FLOAT NOT NULL,
-  position_z FLOAT NOT NULL,
-  PRIMARY KEY(unit_type, guid, unixtimems)
-);
 CREATE TABLE unit_health_update(
   unit_type TINYINT UNSIGNED NOT NULL,
   guid INT(10) UNSIGNED NOT NULL,
@@ -740,8 +731,8 @@ GROUP BY
 INSERT event_unit_position
 SELECT
   event_unit_last_point.event_unixtimems,
-  1 unit_type,
-  creature.guid,
+  event_unit_last_point.unit_type,
+  event_unit_last_point.guid,
   last_point.position_x + CASE WHEN next_point.unixtimems IS NULL THEN 0 ELSE
     (next_point.position_x - last_point.position_x) * (
       (event_unit_last_point.event_unixtimems - last_point.unixtimems)
@@ -760,8 +751,7 @@ SELECT
       / (next_point.unixtimems - last_point.unixtimems)
     )
   END position_z
-FROM creature
-JOIN event_unit_last_point ON creature.guid = event_unit_last_point.guid
+FROM event_unit_last_point
 JOIN unit_point last_point
   ON event_unit_last_point.unit_type = last_point.unit_type
   AND event_unit_last_point.guid = last_point.guid
@@ -771,8 +761,7 @@ LEFT JOIN unit_point next_point
   ON event_unit_last_point.unit_type = next_point.unit_type
   AND event_unit_last_point.guid = next_point.guid
   AND last_point.parent_unixtimems = next_point.parent_unixtimems
-  AND (last_point.spline_point + 1) = next_point.spline_point
-WHERE creature.id = @encounter_creature_id AND event_unit_last_point.unit_type = 1;
+  AND (last_point.spline_point + 1) = next_point.spline_point;
 INSERT event_unit_enemy_distance
 SELECT
   event_unit_position.event_unixtimems,
@@ -910,8 +899,8 @@ SELECT
 FROM event_unit_position caster_position
 JOIN event_unit_position unit_position
   ON caster_position.event_unixtimems = unit_position.event_unixtimems
-JOIN spell_cast_go
-  ON caster_position.event_unixtimems = spell_cast_go.unixtimems AND caster_position.guid = spell_cast_go.caster_guid
+JOIN spell_cast_start
+  ON caster_position.event_unixtimems = spell_cast_start.unixtimems AND caster_position.guid = spell_cast_start.caster_guid
 JOIN creature caster
   ON caster_position.guid = caster.guid
 JOIN creature unit
@@ -925,9 +914,10 @@ JOIN unit_health_update unit_health
   AND unit_position.guid = unit_health.guid
   AND razorgore_health_time.update_unixtimems = unit_health.unixtimems
 WHERE
-  caster.id IN (12416, 12422)
+  caster.id = 12557
   AND unit.id = 12435
-  AND unit_health.current_health > 1;
+  AND unit_health.current_health > 1
+ORDER BY unixtimems;
 
 -- Closest enemy to creature on spell cast go.
 SET @encounter_creature_id = 12420;
